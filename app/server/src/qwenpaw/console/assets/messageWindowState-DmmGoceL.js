@@ -1,0 +1,1 @@
+import{r as e}from"./react-vendor-Cu8ZtStf.js";import"./runtime-vendor-H1N_o3d7.js";const a=e.createContext(null);function o(){return{heights:new Map,expanded:new Map}}export{a as MessageWindowStateContext,o as createMessageWindowState};

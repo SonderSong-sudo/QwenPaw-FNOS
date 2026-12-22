@@ -5,10 +5,8 @@ description = "QwenPaw is a **personal assistant** that runs in your own environ
 readme = "README.md"
 requires-python = ">=3.11,<3.14"
 dependencies = [
-    # 2.3.0：agentscope 新增 classifier-jev extra；频道 SDK 全部迁出核心、
-    # 移入 [channels] extra（下方），coding 模式依赖随 coding 模式移除。
-    "agentscope[classifier-jev,model-ollama]==2.0.10",
     "certifi>=2026.10.19",
+    "agentscope[model-ollama,classifier-jev]==2.0.10",
     "httpx>=0.27.0",
     "PyJWT[crypto]>=2.8",
     "filelock>=3.13",
@@ -26,7 +24,6 @@ dependencies = [
     "reme-ai==0.4.2.0",
     "reme-auto-fin==0.1.3",
     "reme-daily-paper==0.1.3",
-    "transformers>=4.30.0",
     "python-dotenv>=1.0.0",
     "python-socks>=2.5.3",
     "onnxruntime<1.24",
@@ -40,10 +37,10 @@ dependencies = [
     "pyyaml>=6.0",
     "wcmatch>=10.0",
     "json-repair>=0.30.0",
-    "jsonschema>=4.0.0",
+    "jsonschema>=4.20.0",
+    "jsonschema-specifications>=2023.03.6",
+    "referencing>=0.28.4",
     "segno>=1.6.6",
-    "modelscope>=1.35.0",
-    "huggingface_hub>=0.20.0",
     "pillow>=10.0.0",
     "markdown-it-py>=3.0.0,<5",
     "agent-client-protocol>=0.9.0,<0.11.0",
@@ -64,7 +61,6 @@ dependencies = [
     "orjson>=3.9",
     "mcp>=1.28,<2.0",
     "imap-tools>=1.13,<2.0",
-    "audioop-lts; python_version >= '3.13'",
 ]
 
 [project.urls]
@@ -83,11 +79,19 @@ include-package-data = true
 "qwenpaw" = "src/qwenpaw"
 "qwenpawmail_mcp" = "packages/qwenpawmail-mcp/src/qwenpawmail_mcp"
 "qwenpaw.plugins.bundled.hub" = "plugins/hub"
+"qwenpaw.plugins.bundled.optional.mcp" = "plugins/protocol/mcp"
+"qwenpaw.plugins.bundled.provider" = "plugins/provider"
+"qwenpaw.plugins.bundled.transcription" = "plugins/transcription"
 
 [tool.setuptools.package-data]
 "qwenpaw.plugins.bundled.hub" = ["*/plugin.json"]
+"qwenpaw.plugins.bundled.optional.mcp" = ["*.py", "*.md", "plugin.json", "requirements.txt", "frontend/*.tsx", "frontend/*.mjs", "frontend/dist/*.js"]
+"qwenpaw.plugins.bundled.provider" = ["*/plugin.json", "*/requirements.txt", "*/*.py", "*/runtime-release.json"]
+"qwenpaw.plugins.bundled.transcription" = ["*/plugin.json", "*/README.md"]
 # Dockerfile copies console build output to src/qwenpaw/console/ (no dist subdir).
 "qwenpaw" = [
+    "official_channels/*.json",
+    "official_channels/*.zip",
     "console/**",
     "agents/md_files/**",
     "agents/skills/**",
@@ -104,8 +108,10 @@ include-package-data = true
     "security/skill_scanner/data/**",
     "browser/control_link/injected/*.js",
     "providers/data/**",
+    "plugins/frontend/**",
+    "plugins/py.typed",
+    "plugins/templates/**",
     "docs/*.md",
-    "app/channels/yuanbao/proto/**",
 ]
 
 [build-system]
@@ -123,8 +129,45 @@ qwenpawmail-mcp = "qwenpawmail_mcp.__main__:main"
 # Legacy group "copaw.doctor" is still loaded when present.
 
 [project.optional-dependencies]
-# 2.3.0 起频道 SDK 从核心依赖迁入本 extra（与官方 wheel METADATA 对齐）；
-# cmd/common 安装时带 [channels]，行为与 2.2.x（频道 SDK 在核心）一致。
+test = [
+    "pytest>=8.3.5",
+    "pytest-asyncio>=0.23.0",
+    "pytest-cov>=6.2.1",
+    "pytest-timeout>=2.3.0",
+    "pytest-xdist>=3.5.0",
+    # The desktop spec preflight executes the real PyInstaller collectors.
+    "pyinstaller>=6.0.0",
+    "hypothesis>=6.0.0",
+    "respx>=0.22.0",
+]
+dev = [
+    "pre-commit>=4.2.0",
+]
+local = [
+    "modelscope>=1.35.0",
+    "modelscope-hub>=0.7.1",
+    "huggingface_hub>=0.20.0",
+]
+hub = [
+    "docker>=7.1.0,<8",
+]
+whisper = [
+    "openai-whisper>=20231117",
+]
+# Transitional dependency preparation only; install and enable the matching
+# Harness plugin separately. Retained for one compatibility cycle.
+codex = [
+    "openai-codex==0.144.4",
+]
+qoder = [
+    "qoder-agent-sdk==1.0.9",
+]
+qwenpaw-data = [
+    "qwenpaw-data-context>=0.3.3,<0.4",
+    "qwenpaw-data-host-core[service]>=0.3.3,<0.4",
+    "qwenpaw-data-cli>=0.3.3,<0.4",
+    "qwenpaw-data-skills>=0.3.3,<0.4",
+]
 channels = [
     "aiohttp>=3.9.0",
     "alibabacloud-dingtalk>=2.2.42",
@@ -156,43 +199,9 @@ channels = [
     "dashscope-realtime>=0.1.0",
     "audioop-lts; python_version >= '3.13'",
 ]
-test = [
-    "pytest>=8.3.5",
-    "pytest-asyncio>=0.23.0",
-    "pytest-cov>=6.2.1",
-    "pytest-timeout>=2.3.0",
-    "pytest-xdist>=3.5.0",
-    "hypothesis>=6.0.0",
-    "respx>=0.22.0",
-    "qoder-agent-sdk==1.0.9",
-]
-dev = [
-    "pre-commit>=4.2.0",
-]
-local = [
-    "huggingface_hub>=0.20.0",
-]
-hub = [
-    "docker>=7.1.0,<8",
-]
-whisper = [
-    "openai-whisper>=20231117",
-]
-codex = [
-    "openai-codex==0.144.4",
-]
-qoder = [
-    "qoder-agent-sdk==1.0.9",
-]
-qwenpaw-data = [
-    "qwenpaw-data-context>=0.3.3,<0.4",
-    "qwenpaw-data-host-core[service]>=0.3.3,<0.4",
-    "qwenpaw-data-cli>=0.3.3,<0.4",
-    "qwenpaw-data-skills>=0.3.3,<0.4",
-]
 full = [
     "qwenpaw[channels]",
-    "qwenpaw[codex,hub,local,qoder,qwenpaw-data,whisper]",
+    "qwenpaw[qwenpaw-data,hub]",
 ]
 sip = [
     "pyVoIP>=1.6.0",

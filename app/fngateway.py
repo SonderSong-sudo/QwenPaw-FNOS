@@ -67,7 +67,7 @@ LOG_RETENTION_DAYS = 180
 # 应用安装包版本的**兜底常量**：正常运行时不使用——manifest_version() 会直接读与
 # fngateway.py 同目录的 manifest（随包自动同步）。仅当 manifest 读不到时用作回落，
 # 以及作为 HTTP User-Agent 标识。建议每次改 manifest 时一并更新，避免兜底值失真。
-APP_VERSION = "1.1.4"
+APP_VERSION = "1.1.6"
 # 内核更新检查（PyPI 上游 qwenpaw 包；控制台「应用更新」直升内核的数据源）
 PYPI_CHECK_URL = "https://pypi.org/pypi/qwenpaw/json"
 # 应用框架更新检查（GitHub Releases）。
@@ -2234,15 +2234,58 @@ class FnGatewayHandler(BaseHTTPRequestHandler):
                 )
                 logger.info("QwenPaw basename 补丁：精确 anchor 未命中，改用泛化正则 (fn=%s, param=%s, prefix=%s, const=%s)", fn, param, prefix, const)
                 js = js[:m.start()] + patched + js[m.end():]
-            else:
-                # 都没命中：可能是上游改了实现。静默跳过会导致主内容空白且极难排查，故告警。
-                if not _QWENPAW_PATCH_WARNED:
-                    _QWENPAW_PATCH_WARNED = True
-                    logger.warning(
-                        "QwenPaw basename 补丁未命中（%d 字节 JS）：未找到 n6 形式的 basename 推断函数。"
-                        "上游可能已改动实现，WebUI 挂在网关子路径下可能出现主内容空白，请重新核对上游产物。",
-                        len(payload),
-                    )
+                _bn_hit = True
+
+        # v2.3.1（2026-12 实测）：上游把默认前缀 "/console" 放在 basename 归一化函数
+        # 的 || 兜底里，旧的字面量锚点 `"/console".replace(...)` 不命中（前面还有
+        # `((e==null?void 0:e.trim())||`）。直接改写这个兜底表达式，使编译常量
+        # T=V(...) 直接得到网关注入前缀；随后仍独立尝试改写 getRouterBasename
+        # （v()），两者都命中时路由与基于 T 的其它路径计算都会落到网关前缀。
+        mdef = QWENPAW_BASENAME_DEFAULT_RE_V23.search(js)
+        if mdef:
+            var = mdef.group(1)
+            patched = QWENPAW_BASENAME_DEFAULT_PATCH_V23 % (var, var)
+            js = js[:mdef.start()] + patched + js[mdef.end():]
+            _bn_hit = True
+            logger.info(
+                "QwenPaw basename 补丁：命中 v2.3.x 编译常量默认值形态 (var=%s)",
+                var,
+            )
+
+        # v2.3.x getRouterBasename 推断函数（`${T}/` startsWith 形态）。始终尝试，
+        # 与上面的常量补丁相互独立：上游若只改其中一处仍能覆盖。
+        m3 = QWENPAW_BASENAME_RE_V23.search(js)
+        if m3:
+            fn, param, const = m3.group(1), m3.group(2), m3.group(3)
+            patched = QWENPAW_BASENAME_PATCH_V23 % (fn, param, param, const, param, const, param, const, const)
+            logger.info("QwenPaw basename 补丁：命中 v2.3.x getRouterBasename 形态 (fn=%s, param=%s, const=%s)", fn, param, const)
+            js = js[:m3.start()] + patched + js[m3.end():]
+            _bn_hit = True
+
+        # 若上游把编译常量直接写成 `const T="/console"`（与归一化函数不同），
+        # 仅在确认存在 v2.3.x getRouterBasename 形态后再改写该字面量，避免误伤
+        # 其它 bundle 里的普通 "/console" 字符串。
+        if m3:
+            mlit = QWENPAW_BASENAME_CONST_LITERAL_RE_V23.search(js)
+            if mlit:
+                var = mlit.group(2)
+                patched = '%s(window.__QWENPAW_BASENAME__||"/console")' % mlit.group(1)
+                js = js[:mlit.start()] + patched + js[mlit.end():]
+                _bn_hit = True
+                logger.info(
+                    "QwenPaw basename 补丁：命中 v2.3.x 编译常量直接字面量形态 (const=%s)",
+                    var,
+                )
+
+        if not _bn_hit:
+            # 都没命中：可能是上游改了实现。静默跳过会导致主内容空白且极难排查，故告警。
+            if not _QWENPAW_PATCH_WARNED:
+                _QWENPAW_PATCH_WARNED = True
+                logger.warning(
+                    "QwenPaw basename 补丁未命中（%d 字节 JS）：未找到 n6、2.3.x 默认常量（T=/console）或 getRouterBasename 推断函数。"
+                    "上游可能已改动实现，WebUI 挂在网关子路径下可能出现主内容空白，请重新核对上游产物。",
+                    len(payload),
+                )
 
         # ---- 2) 鉴权头迁移补丁（QW-019）----
         if QWENPAW_AUTH_ANCHOR in js:
@@ -2258,6 +2301,19 @@ class FnGatewayHandler(BaseHTTPRequestHandler):
                 )
                 logger.info("QwenPaw 鉴权头补丁：精确 anchor 未命中，改用泛化正则 (tok=%s, hdr=%s)", tok, hdr)
                 js = js[:m2.start()] + rep + js[m2.end():]
+            else:
+                # v2.3.0+：headers 对象字面量属性形态，全局替换（一个 bundle 里有多处）
+                n23 = [0]
+                def _auth_rep_v23(mm):
+                    n23[0] += 1
+                    t = mm.group(1)
+                    return ('...(window.__QWENPAW_BASENAME__?'
+                            '{"X-Qwenpaw-Token":%s}:'
+                            '{Authorization:`Bearer ${%s}`})' % (t, t))
+                js2 = QWENPAW_AUTH_RE_V23.sub(_auth_rep_v23, js)
+                if n23[0]:
+                    logger.info("QwenPaw 鉴权头补丁：命中 v2.3.x 对象字面量形态，改写 %d 处", n23[0])
+                    js = js2
 
         # ---- 3) agents 响应防御补丁 ----
         if QWENPAW_AGENTS_ANCHOR in js:
@@ -2437,6 +2493,42 @@ QWENPAW_BASENAME_V23_PATCH = '(window.__QWENPAW_BASENAME__||"/console").replace(
 QWENPAW_BASENAME_RE = re.compile(
     r'function\s+(\w+)\((\w+)\)\{return/\^(\\/[\w.-]+)\(\?:\\/\|\$\)/\.test\(\2\)\?(\w+):void\s*0\}'
 )
+
+# ---- v2.3.0+ 新机制（2026-11 起，2.3.1 实测）----
+# 上游把 basename 推断从内联函数换成独立模块，编译后形态（ThemeContext-*.js）：
+#   function V(e){const t=((e==null?void 0:e.trim())||"/console").replace(/^\/+|\/+$/g,"");return t?`/${t}`:""}
+#   var C;const T=V(((C=I)==null?void 0:C.basename)??void 0),y="osPawAppId";
+#   function v(e){return T&&(e===T||e.startsWith(`${T}/`))?T:void 0}   // ← getRouterBasename
+# T 是编译期常量 "/console"（VITE_CONSOLE_BASENAME 默认），fnOS 网关子路径
+# /app/<appid>/qwenpaw/ 既不等于也不以 /console/ 开头 -> v() 返回 undefined ->
+# BrowserRouter basename=undefined -> 路由全失配 -> 主内容空白（侧边栏正常）。
+# 补丁目标同旧版：让 v() 优先返回网关注入的 window.__QWENPAW_BASENAME__。
+# 捕获组：函数名 / 形参 / 常量名（模板字符串 `${T}/` 结构固定），全部泛化。
+QWENPAW_BASENAME_RE_V23 = re.compile(
+    r'function\s+(\w+)\((\w+)\)\{return\s+(\w+)&&\(\2===\3\|\|\2\.startsWith\(`\$\{\3\}/`\)\)\?\3:void\s*0\}'
+)
+QWENPAW_BASENAME_PATCH_V23 = (
+    'function %s(%s){var b=window.__QWENPAW_BASENAME__;'
+    'if(b&&%s.indexOf(b)===0)return b;'
+    'return %s&&(%s===%s||%s.startsWith(`${%s}/`))?%s:void 0}'
+)
+# v2.3.1 实测（ThemeContext-*.js）：默认前缀藏在 basename 归一化函数的 ||
+# 兜底里，而不是独立字面量表达式：
+#   function V(e){const t=((e==null?void 0:e.trim())||"/console").replace(/^\/+|\/+$/g,"");...}
+#   const T=V(((C=I)==null?void 0:C.basename)??void 0)
+# 直接替换兜底值，让 T 得到 window.__QWENPAW_BASENAME__（无注入时退回 /console）。
+# 形参名泛化；只匹配 `((VAR==null?void 0:VAR.trim())||"/console")` 这一结构。
+QWENPAW_BASENAME_DEFAULT_RE_V23 = re.compile(
+    r'\(\((\w+)==null\?void 0:\1\.trim\(\)\)\|\|"/console"\)'
+)
+QWENPAW_BASENAME_DEFAULT_PATCH_V23 = (
+    '((%s==null?void 0:%s.trim())||(window.__QWENPAW_BASENAME__||"/console"))'
+)
+# 兼容编译常量被内联为 `const T="/console"` 的构建形态；仅在命中 v2.3.x
+# getRouterBasename 的 bundle 中尝试，避免误伤其它 "/console" 字符串。
+QWENPAW_BASENAME_CONST_LITERAL_RE_V23 = re.compile(
+    r'((?:const|let|var)\s+(\w+)\s*=\s*)"/console"'
+)
 # 同一进程内只告警一次，避免每个 JS 请求都刷日志
 _QWENPAW_PATCH_WARNED = False
 
@@ -2460,6 +2552,14 @@ QWENPAW_AUTH_PATCH = (
 )
 # 兜底正则：token 变量 / headers 变量全泛化（不要求同名，上游重构也能命中）
 QWENPAW_AUTH_RE = re.compile(r'(\w+)&&\((\w+)\.Authorization=`Bearer \$\{(\w+)\}`\)')
+# v2.3.0+ 新形态（2.3.1 ConsoleApp-*.js 实测）：Bearer 藏在 fetch 的 headers
+# 对象字面量属性里，不再是 headers 变量的赋值：
+#   fetch(zt("/auth/verify"),{headers:{Authorization:`Bearer ${Co()}`}})
+#   fetch(zt(e),{...t,headers:{"Content-Type":"application/json",Authorization:`Bearer ${n}`,...}})
+# 旧锚点/正则都不命中。补丁用对象展开语法，网关模式改发 X-Qwenpaw-Token（裸 token，
+# proxy 会补 Bearer），非网关模式原样保留 Authorization。token 表达式可能是变量名
+# 或 Co() 这类调用，都要捕获。
+QWENPAW_AUTH_RE_V23 = re.compile(r'Authorization:`Bearer \$\{(\w+(?:\(\))?)\}`')
 # 防御性加固：/agents 响应体异常（网关层行为再变、返回非 JSON 等）时不把 store
 # agents 置 undefined 导致全 UI 白屏，改为空数组走正常"加载失败/空列表"路径。
 QWENPAW_AGENTS_ANCHOR = 'then(a=>{e({agents:a.agents})})'

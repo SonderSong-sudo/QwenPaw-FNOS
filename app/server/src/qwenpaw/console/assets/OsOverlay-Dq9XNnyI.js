@@ -1,0 +1,1 @@
+import{j as o}from"./react-vendor-Cu8ZtStf.js";import{ai as n}from"./ConsoleApp-va-zVRqf.js";import{D as e}from"./index-D2T2o7fj.js";function m(r){const t=n();return t?o.jsx(e,{getContainer:()=>t,rootStyle:{position:"absolute"},...r}):o.jsx(e,{...r})}export{m as O};

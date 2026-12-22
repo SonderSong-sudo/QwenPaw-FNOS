@@ -414,12 +414,35 @@ clean_orphan_kernel() {
     local sp
     sp="$(ls -d "${QWENPAW_VENV}"/lib/python*/site-packages 2>/dev/null | head -1)"
     [ -n "${sp}" ] || return 0
-    if [ -d "${sp}/qwenpaw" ]; then
-        log_msg "检测到 site-packages 内 qwenpaw 真身副本（应用更新遗留），正在清理..."
-        rm -rf "${sp}/qwenpaw" "${sp}/qwenpawmail_mcp" \
-               "${sp}"/qwenpaw-*.dist-info "${sp}"/qwenpawmail_mcp-*.dist-info \
-               2>/dev/null
-        log_msg "孤儿副本清理完成，内核将改用 @appcenter/server 源码"
+    local cleaned=0
+    if [ -d "${QWENPAW_SRC}/src/qwenpaw" ] && \
+       { [ -d "${sp}/qwenpaw" ] || [ -d "${sp}/qwenpawmail_mcp" ]; }; then
+        log_msg "检测到 site-packages 内 qwenpaw 实体副本（旧内核升级遗留），正在清理..."
+        rm -rf "${sp}/qwenpaw" "${sp}/qwenpawmail_mcp" 2>/dev/null
+        cleaned=1
+    fi
+
+    # editable 安装的当前版本元数据要保留；只清旧实体安装留下的 dist-info，
+    # 否则 pip show 仍可能显示被网关补丁不兼容的旧版本号。
+    local cur=""
+    if [ -f "${QWENPAW_SRC}/src/qwenpaw/__version__.py" ]; then
+        cur="$(sed -n 's/^__version__ *= *"\([^"]*\)".*/\1/p' \
+            "${QWENPAW_SRC}/src/qwenpaw/__version__.py" | head -1)"
+    fi
+    local d base ver
+    for d in "${sp}"/qwenpaw-*.dist-info; do
+        [ -d "${d}" ] || continue
+        base="$(basename "${d}")"
+        ver="${base#qwenpaw-}"
+        ver="${ver%.dist-info}"
+        if [ -n "${cur}" ] && [ "${ver}" = "${cur}" ]; then
+            continue
+        fi
+        rm -rf "${d}" 2>/dev/null
+        cleaned=1
+    done
+    if [ "${cleaned}" = "1" ]; then
+        log_msg "旧内核实体副本/多余元数据清理完成，内核将改用 @appcenter/server 源码"
     fi
 }
 
@@ -568,6 +591,8 @@ install_callback() {
 
     # 安装项目并同步依赖
     log_msg "正在安装项目并同步依赖..."
+    # 先清掉历史实体安装遗留，避免 pip -e 覆盖时仍残留旧 qwenpaw 目录/元数据
+    clean_orphan_kernel
     "${pip}" install --default-timeout=30 --retries 3 -e "${QWENPAW_SRC}[channels]" \
         >> "${LOG_FILE}" 2>&1
 

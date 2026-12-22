@@ -1,0 +1,1 @@
+function s(o){const u=[];for(const t of o){if(t.role==="user"){u.push({user:t,output:[]});continue}const e=u[u.length-1];e?e.output.push(t):u.push({output:[t]})}return u}export{s as groupPreviewTurns};

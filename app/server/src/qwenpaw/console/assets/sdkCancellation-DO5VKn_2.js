@@ -1,0 +1,1 @@
+async function n(t,e){var a;const c=t.chatSessionId||t.session_id,s=e.resolveBackendSessionId(c)||c;if(!s)throw new Error("Missing chat identity for cancellation");try{return(await e.stopChat(s)).stopped}catch(r){throw(a=e.onError)==null||a.call(e,r),r}}export{n as cancelSdkChatRequest};
